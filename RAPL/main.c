@@ -25,13 +25,18 @@
 #include <signal.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+/* Serial port */
+#include <string.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <errno.h>
 
-#define TEMPERATURETHRESHOLD 55.0
+#define TEMPERATURETHRESHOLD 35.099998474121094
 #define VARIANCE 10
-#define WHATTSCAP 2
+#define WHATTSCAP -1
 #define MAX_STRING_LENGTH 500
 #define MAX_COMMAND_LENGTH 500
-#define MEASUREMENTS_FILE "measurements-11-11-2026-12:52:37.csv"
+#define MEASUREMENTS_FILE "measurements-07-12-2026-16:42:00.csv"
 #define TIME_OUT_LIMIT 60*1500
 #define USE_PERF 1
 
@@ -73,7 +78,10 @@ struct event_candidates {
 
 
 
-void performMeasurements(const char* command,const char* language,const char* program,int ntimes, int core);
+void performMeasurements(const char* command,const char* language,const char* program,int ntimes, int core, const int flag_open_serial, const int fd_serial);
+int cronometro_iniciar(int fd);
+long long cronometro_parar(int fd);
+
 
 // Structure to hold function return value and timeout flag
 struct ThreadData {
@@ -339,7 +347,7 @@ void writeErrorMessage(const char *language, const char *program, const char *er
     fclose(fp);
 }
 
-void runTesting(int ntimes, int core, const char *command, const char *language, const char *program){
+void runTesting(int ntimes, int core, const char *command, const char *language, const char *program, const int flag_serial_open, const int fd_serial){
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) == -1)
     {
@@ -363,7 +371,7 @@ void runTesting(int ntimes, int core, const char *command, const char *language,
     } else {
         // Function executed within the specified timeout
         if(threadData.returnValue==1){ //Program works
-            performMeasurements(command,language,program,ntimes,core);
+            performMeasurements(command,language,program,ntimes,core,flag_serial_open,fd_serial);
         }
         else{
             writeErrorMessage(language,program,"ProgramError");
@@ -433,7 +441,7 @@ void build_energy_cmd(char* perf_cmd, struct event_candidates ec){
     if(ec.energy_ram) strcat(perf_cmd, "power/energy-ram/,");
 }
 
-void perform_perf_measurement (struct MeasureArgs* args) {
+void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_open, const int fd_serial) {
     const char *tmp_file = "measurements-perf-tmp.csv";
     struct event_candidates ec = fetch_energy_events();
     char perf_cmd[MAX_STRING_LENGTH];
@@ -459,12 +467,37 @@ void perform_perf_measurement (struct MeasureArgs* args) {
     printf("Going to execute 1: %s\n", perf_cmd);
     printf("Going to execute 2: %s\n", full_cmd);
    
+    /* ---- serial inicio da medicao ---- */
+    if (flag_serial_open) {
+      if (cronometro_iniciar(fd_serial) != 0) {
+          fprintf(stderr, "O ESP32 nao confirmou o inicio da contagem.\n");
+          close(fd_serial);
+          exit(1);
+      }
+      printf("Contagem iniciada. Executando a medição...\n");
+    }
+   
     system(full_cmd);
+    
+    long long us = cronometro_parar(fd_serial);
+    /* ---- fim da medicao ---- */
+
+    if (us < 0) {
+        fprintf(stderr, "Nao foi possivel obter o tempo do ESP32.\n");
+        close(fd_serial);
+    }
+
+    printf("\nTempo medido pelo ESP32: %lld us  (%.3f ms  |  %.6f s)\n",
+           us, us / 1000.0, us / 1000000.0);
+
+    close(fd_serial);
+    
     FILE *fp = fopen(tmp_file, "r");
     if (fp == NULL) {
         perror("Error opening temporary measurement file");
         exit(-1);
     }
+    /* end serial */
 
     cond_read_perf(args->fp, ec.energy_psys, fp);
     cond_read_perf(args->fp, ec.energy_pkg, fp);
@@ -499,7 +532,7 @@ void perform_perf_measurement (struct MeasureArgs* args) {
 
 
 // Function to perform the measurements and write to the measurements file
-void performMeasurements(const char *command, const char *language, const char *program, int ntimes, int core) {
+void performMeasurements(const char *command, const char *language, const char *program, int ntimes, int core, const int flag_serial_open, const int fd_serial) {
     struct timespec ts;
 
     FILE *fp;
@@ -542,7 +575,7 @@ void performMeasurements(const char *command, const char *language, const char *
         myArgs->core=core;
         myArgs->fp=fp;
         if (USE_PERF) {
-            perform_perf_measurement(myArgs);
+            perform_perf_measurement(myArgs, flag_serial_open, fd_serial);
         } else {
             fprintf(fp, " ,"); /* No value for PSys */
             pthread_create(&thread, NULL, measure, (void *)myArgs);
@@ -562,6 +595,108 @@ void performMeasurements(const char *command, const char *language, const char *
     }
     fclose(fp);
 }
+
+
+/* ------------------------------------------------------------------ */
+/*  Serial communication                                              */
+/* ------------------------------------------------------------------ */
+
+static int open_serial(const char *port)
+{
+    int fd = open(port, O_RDWR | O_NOCTTY);
+    if (fd < 0) return -1;
+
+    struct termios tty;
+    if (tcgetattr(fd, &tty) != 0) { close(fd); return -1; }
+
+    cfmakeraw(&tty);                 /* modo bruto: sem eco, sem buffer de linha */
+    cfsetispeed(&tty, B115200);
+    cfsetospeed(&tty, B115200);
+    tty.c_cflag |= (CLOCAL | CREAD);
+    tty.c_cflag &= ~CSTOPB;          /* 1 stop bit */
+    tty.c_cflag &= ~CRTSCTS;         /* sem controle de fluxo por hardware */
+    tty.c_cc[VMIN]  = 0;             /* read() retorna mesmo sem dados ... */
+    tty.c_cc[VTIME] = 1;             /* ... apos 100 ms                    */
+
+    if (tcsetattr(fd, TCSANOW, &tty) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+/* Envia 1 byte e espera ele sair fisicamente pela porta */
+static int serial_enviar_byte(int fd, char c)
+{
+    if (write(fd, &c, 1) != 1) return -1;
+    tcdrain(fd);
+    return 0;
+}
+
+/*
+ * Le uma linha terminada em '\n' (o '\r' e descartado).
+ * Retorna o tamanho da linha, ou -1 em timeout/erro.
+ */
+static int serial_ler_linha(int fd, char *buf, int tam, int timeout_ms)
+{
+    int pos = 0;
+    int esperado = 0;
+
+    while (esperado < timeout_ms) {
+        char c;
+        ssize_t n = read(fd, &c, 1);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            return -1;
+        }
+        if (n == 0) { esperado += 100; continue; }   /* timeout de 100 ms do VTIME */
+
+        if (c == '\r') continue;
+        if (c == '\n') { buf[pos] = '\0'; return pos; }
+        if (pos < tam - 1) buf[pos++] = c;
+    }
+    buf[pos] = '\0';
+    return -1;
+}
+
+
+/* ------------------------------------------------------------------ */
+/*  Cronometro via ESP32                                               */
+/* ------------------------------------------------------------------ */
+
+int cronometro_iniciar(int fd)
+{
+    char linha[64];
+
+    tcflush(fd, TCIFLUSH);
+    if (serial_enviar_byte(fd, 'S') != 0) return -1;
+
+    /* Espera o "OK" para garantir que o ESP32 ja esta contando */
+    if (serial_ler_linha(fd, linha, sizeof(linha), 2000) < 0) return -1;
+    if (strcmp(linha, "OK") != 0) {
+        fprintf(stderr, "Resposta inesperada ao iniciar: \"%s\"\n", linha);
+        return -1;
+    }
+    return 0;
+}
+
+/* Retorna o tempo em microssegundos, ou -1 em erro */
+long long cronometro_parar(int fd)
+{
+    char linha[64];
+
+    if (serial_enviar_byte(fd, 'E') != 0) return -1;
+
+    /* Ignora linhas que nao comecem com "T:" (mensagens de debug, etc.) */
+    for (int tentativas = 0; tentativas < 5; tentativas++) {
+        if (serial_ler_linha(fd, linha, sizeof(linha), 2000) < 0) return -1;
+        if (strncmp(linha, "T:", 2) == 0)
+            return strtoll(linha + 2, NULL, 10);
+        if (strcmp(linha, "ERR") == 0) {
+            fprintf(stderr, "O ESP32 recebeu 'E' sem ter iniciado a contagem.\n");
+            return -1;
+        }
+    }
+    return -1;
+}
+
 
 
 
@@ -591,6 +726,25 @@ int main(int argc, char **argv) {
 
     fflush(stdout);
 
+    /* open serial port */
+    const char *port = "/dev/ttyACM0";
+    const int fd_serial = open_serial(port);
+    const int flag_serial_open = (fd_serial >= 0); 
+    if (fd_serial < 0) {
+        perror("Error opening serial port");
+        fprintf(stderr, "Port: %s\n", port);
+        /* Se não tem porta serial plugada, as medições de consumo com o medidor serial serão vazias */
+    } else {
+      printf("Port %s successfully opened at 115200 baud.\n", port);
+      /* Muitas placas ESP32 reiniciam quando a porta e aberta (DTR/RTS).
+         Espera o boot terminar e descarta as mensagens de inicializacao. */
+      printf("Waiting for ESP32 ...\n");
+      sleep(2);
+      tcflush(fd_serial, TCIFLUSH);
+    }
+    /* end open serial port */
+
+
     detect_cpu();
 
     if (WHATTSCAP != -1) {
@@ -615,7 +769,7 @@ int main(int argc, char **argv) {
         }
 #endif
     }
-    runTesting(ntimes,core, command, language, program);
+    runTesting(ntimes,core, command, language, program, flag_serial_open, fd_serial);
     printf("\n\n END of PARAMETRIZED PROGRAM: \n");
 
     if (WHATTSCAP != -1) {
