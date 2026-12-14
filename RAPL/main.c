@@ -31,12 +31,12 @@
 #include <termios.h>
 #include <errno.h>
 
-#define TEMPERATURETHRESHOLD 35.099998474121094
+#define TEMPERATURETHRESHOLD 32.599998474121094
 #define VARIANCE 10
 #define WHATTSCAP -1
 #define MAX_STRING_LENGTH 500
 #define MAX_COMMAND_LENGTH 500
-#define MEASUREMENTS_FILE "measurements-07-12-2026-16:42:00.csv"
+#define MEASUREMENTS_FILE "measurements-14-12-2026-11:20:47.csv"
 #define TIME_OUT_LIMIT 60*1500
 #define USE_PERF 1
 
@@ -79,8 +79,8 @@ struct event_candidates {
 
 
 void performMeasurements(const char* command,const char* language,const char* program,int ntimes, int core, const int flag_open_serial, const int fd_serial);
-int cronometro_iniciar(int fd);
-long long cronometro_parar(int fd);
+int energy_meter_start(int fd);
+long long energy_meter_stop(int fd);
 
 
 // Structure to hold function return value and timeout flag
@@ -405,8 +405,8 @@ void* measure(void* arguments){
         
     rapl_after(args->fp, args->core);
     sprintf(str_temp, "%.1f", getTemperature());
-    /* No value for user_time, system time, cache_references and cache_misses*/
-    fprintf(args->fp, "%G, , , , %s, %d, %d\n", time_spent, str_temp, mem, USE_PERF);
+    /* No value for user_time, system time, cache_references, cache_misses and system AC energy*/
+    fprintf(args->fp, "%G, , , , %s, %d, %d, \n", time_spent, str_temp, mem, USE_PERF);
     fflush(args->fp);
 }
 
@@ -458,7 +458,7 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
     const char *all_cpus = "--all-cpus"; /* this flag is necessary when getting energy and time metrics */
     /* to use '.' when printing floating values (we will read them back later) */
     const char* locale_cmd = "export LANG=en_US.UTF-8";  
-    char full_cmd[MAX_STRING_LENGTH];
+    char full_cmd[2*MAX_STRING_LENGTH];
 
     sprintf(perf_cmd, "sudo perf stat -x ';' -e %s%s,%s %s %s > /dev/null 2> %s", energy_events, time_events, cache_event, all_cpus, args->command, tmp_file);
     
@@ -469,28 +469,27 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
    
     /* ---- serial inicio da medicao ---- */
     if (flag_serial_open) {
-      if (cronometro_iniciar(fd_serial) != 0) {
+      if (energy_meter_start(fd_serial) != 0) {
           fprintf(stderr, "O ESP32 nao confirmou o inicio da contagem.\n");
-          close(fd_serial);
-          exit(1);
+          /*close(fd_serial);
+          exit(1);*/
       }
       printf("Contagem iniciada. Executando a medição...\n");
     }
    
     system(full_cmd);
     
-    long long us = cronometro_parar(fd_serial);
+    long long energy_esp32 = energy_meter_stop(fd_serial);
     /* ---- fim da medicao ---- */
 
-    if (us < 0) {
-        fprintf(stderr, "Nao foi possivel obter o tempo do ESP32.\n");
-        close(fd_serial);
+    if (energy_esp32 < 0) {
+        fprintf(stderr, "Error reading energy values from ESP32.\n");
+        /*close(fd_serial);*/
+    } else {
+        printf("\nEnergy measured by ESP32: %lld J\n", energy_esp32);
     }
 
-    printf("\nTempo medido pelo ESP32: %lld us  (%.3f ms  |  %.6f s)\n",
-           us, us / 1000.0, us / 1000000.0);
-
-    close(fd_serial);
+    /*close(fd_serial);*/
     
     FILE *fp = fopen(tmp_file, "r");
     if (fp == NULL) {
@@ -525,7 +524,10 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
     fprintf(args->fp, " %ld,", (long int)read_perf_measurement(fp));
 
     /* Temperate, Memory, Usage of perf: Not providing an actual value for Memory */
-    fprintf(args->fp, " %.1f, , %d\n", getTemperature(), USE_PERF);
+    fprintf(args->fp, " %.1f, , %d,", getTemperature(), USE_PERF);
+
+    /* Global Energy Measured by ESP32 */
+    fprintf(args->fp, " %lld\n", energy_esp32);
     
     fclose(fp);
 }
@@ -550,7 +552,7 @@ void performMeasurements(const char *command, const char *language, const char *
         exit(-1);
     }
 
-    fprintf(fp, "Language, Program, PowerLimit, PSys, Package, Core(s), GPU, DRAM, Time (ms), User Time, Sys Time, Cache References, Cache Misses, Temperature, Memory, Perf\n");
+    fprintf(fp, "Language, Program, PowerLimit, PSys, Package, Core(s), GPU, DRAM, Time (ms), User Time, Sys Time, Cache References, Cache Misses, Temperature, Memory, Perf, System AC Energy\n");
 
     for (int i = 0; i < ntimes; i++) {
         fprintf(fp, "%s, %s, %d, ", language, program, WHATTSCAP);
@@ -658,27 +660,29 @@ static int serial_ler_linha(int fd, char *buf, int tam, int timeout_ms)
 
 
 /* ------------------------------------------------------------------ */
-/*  Cronometro via ESP32                                               */
+/*  Energy Values Acquired by ESP32                                   */
 /* ------------------------------------------------------------------ */
 
-int cronometro_iniciar(int fd)
+int energy_meter_start(int fd)
 {
     char linha[64];
 
     tcflush(fd, TCIFLUSH);
     if (serial_enviar_byte(fd, 'S') != 0) return -1;
 
-    /* Espera o "OK" para garantir que o ESP32 ja esta contando */
+     /*
+    // Espera o "OK" para garantir que o ESP32 ja esta contando 
     if (serial_ler_linha(fd, linha, sizeof(linha), 2000) < 0) return -1;
     if (strcmp(linha, "OK") != 0) {
         fprintf(stderr, "Resposta inesperada ao iniciar: \"%s\"\n", linha);
         return -1;
     }
+    */
     return 0;
 }
 
 /* Retorna o tempo em microssegundos, ou -1 em erro */
-long long cronometro_parar(int fd)
+long long energy_meter_stop(int fd)
 {
     char linha[64];
 
@@ -730,7 +734,7 @@ int main(int argc, char **argv) {
     const char *port = "/dev/ttyACM0";
     const int fd_serial = open_serial(port);
     const int flag_serial_open = (fd_serial >= 0); 
-    if (fd_serial < 0) {
+    if (!flag_serial_open) {
         perror("Error opening serial port");
         fprintf(stderr, "Port: %s\n", port);
         /* Se não tem porta serial plugada, as medições de consumo com o medidor serial serão vazias */
@@ -738,8 +742,8 @@ int main(int argc, char **argv) {
       printf("Port %s successfully opened at 115200 baud.\n", port);
       /* Muitas placas ESP32 reiniciam quando a porta e aberta (DTR/RTS).
          Espera o boot terminar e descarta as mensagens de inicializacao. */
-      printf("Waiting for ESP32 ...\n");
-      sleep(2);
+      //printf("Waiting for ESP32 ...\n");
+      //sleep(2);
       tcflush(fd_serial, TCIFLUSH);
     }
     /* end open serial port */
@@ -784,6 +788,9 @@ int main(int argc, char **argv) {
             printf("Successfully destroyed CAP\n");
         }
 #endif
+    }
+    if (flag_serial_open) {
+        close(fd_serial);
     }
     return 0;
     
