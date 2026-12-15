@@ -31,12 +31,12 @@
 #include <termios.h>
 #include <errno.h>
 
-#define TEMPERATURETHRESHOLD 31.799999237060547
+#define TEMPERATURETHRESHOLD 32.400001525878906
 #define VARIANCE 10
-#define WHATTSCAP -1
+#define WHATTSCAP 5
 #define MAX_STRING_LENGTH 500
 #define MAX_COMMAND_LENGTH 500
-#define MEASUREMENTS_FILE "measurements-15-12-2026-10:58:47.csv"
+#define MEASUREMENTS_FILE "measurements-15-12-2026-11:55:10.csv"
 #define TIME_OUT_LIMIT 60*1500
 #define USE_PERF 1
 
@@ -80,7 +80,7 @@ struct event_candidates {
 
 void performMeasurements(const char* command,const char* language,const char* program,int ntimes, int core, const int flag_open_serial, const int fd_serial);
 int energy_meter_start(int fd);
-long long energy_meter_stop(int fd);
+double energy_meter_stop(int fd);
 
 
 // Structure to hold function return value and timeout flag
@@ -479,7 +479,7 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
    
     system(full_cmd);
     
-    long long energy_esp32 = -1;
+    double energy_esp32 = -1.0;
 
     if (flag_serial_open) {
         energy_esp32 = energy_meter_stop(fd_serial);
@@ -490,7 +490,7 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
         fprintf(stderr, "Error reading energy values from ESP32.\n");
         /*close(fd_serial);*/
     } else {
-        printf("\nEnergy measured by ESP32: %lld J\n", energy_esp32);
+        printf("\nEnergy measured by ESP32: %lf J\n", energy_esp32);
     }
 
     /*close(fd_serial);*/
@@ -531,7 +531,7 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
     fprintf(args->fp, " %.1f, , %d,", getTemperature(), USE_PERF);
 
     /* Global Energy Measured by ESP32 */
-    fprintf(args->fp, " %lld\n", energy_esp32);
+    fprintf(args->fp, " %.2lf\n", energy_esp32);
     
     fclose(fp);
 }
@@ -686,7 +686,7 @@ int energy_meter_start(int fd)
 }
 
 /* Retorna o tempo em microssegundos, ou -1 em erro */
-long long energy_meter_stop(int fd)
+double energy_meter_stop(int fd)
 {
     char linha[64];
 
@@ -696,13 +696,13 @@ long long energy_meter_stop(int fd)
     for (int tentativas = 0; tentativas < 5; tentativas++) {
         if (serial_ler_linha(fd, linha, sizeof(linha), 2000) < 0) return -1;
         if (strncmp(linha, "T:", 2) == 0)
-            return strtoll(linha + 2, NULL, 10);
+            return strtod(linha + 2, NULL);
         if (strcmp(linha, "ERR") == 0) {
             fprintf(stderr, "O ESP32 recebeu 'E' sem ter iniciado a contagem.\n");
-            return -1;
+            return -1.0;
         }
     }
-    return -1;
+    return -1.0;
 }
 
 
