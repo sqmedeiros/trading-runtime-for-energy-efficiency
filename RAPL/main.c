@@ -31,12 +31,12 @@
 #include <termios.h>
 #include <errno.h>
 
-#define TEMPERATURETHRESHOLD 32.599998474121094
+#define TEMPERATURETHRESHOLD 32.29999923706055
 #define VARIANCE 10
 #define WHATTSCAP -1
 #define MAX_STRING_LENGTH 500
 #define MAX_COMMAND_LENGTH 500
-#define MEASUREMENTS_FILE "measurements-14-12-2026-11:20:47.csv"
+#define MEASUREMENTS_FILE "measurements-15-12-2026-09:49:02.csv"
 #define TIME_OUT_LIMIT 60*1500
 #define USE_PERF 1
 
@@ -479,7 +479,11 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
    
     system(full_cmd);
     
-    long long energy_esp32 = energy_meter_stop(fd_serial);
+    long long energy_esp32 = -1;
+
+    if (flag_serial_open) {
+        energy_meter_stop(fd_serial);
+    }
     /* ---- fim da medicao ---- */
 
     if (energy_esp32 < 0) {
@@ -750,6 +754,7 @@ int main(int argc, char **argv) {
 
 
     detect_cpu();
+    printf("CPU detected\n");
 
     if (WHATTSCAP != -1) {
 #ifdef USE_RYZENADJ
