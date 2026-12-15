@@ -31,12 +31,12 @@
 #include <termios.h>
 #include <errno.h>
 
-#define TEMPERATURETHRESHOLD 32.29999923706055
+#define TEMPERATURETHRESHOLD 31.799999237060547
 #define VARIANCE 10
 #define WHATTSCAP -1
 #define MAX_STRING_LENGTH 500
 #define MAX_COMMAND_LENGTH 500
-#define MEASUREMENTS_FILE "measurements-15-12-2026-09:49:02.csv"
+#define MEASUREMENTS_FILE "measurements-15-12-2026-10:58:47.csv"
 #define TIME_OUT_LIMIT 60*1500
 #define USE_PERF 1
 
@@ -482,7 +482,7 @@ void perform_perf_measurement (struct MeasureArgs* args, const int flag_serial_o
     long long energy_esp32 = -1;
 
     if (flag_serial_open) {
-        energy_meter_stop(fd_serial);
+        energy_esp32 = energy_meter_stop(fd_serial);
     }
     /* ---- fim da medicao ---- */
 
