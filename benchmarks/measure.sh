@@ -23,7 +23,7 @@ sudo python3 temperatureUpdate.py
 cd ..
 
 
-echo "Language,Program,PowerLimit,PSys,Package,Core,GPU,DRAM,Time(ms),User Time,System Time,Cache References,Cache Misses,Temperature,Memory,Perf" > "./benchmarks/$OUTPUT_FILE"
+echo "Language,Program,PowerLimit,PSys,Package,Core,GPU,DRAM,Time(ms),User Time,System Time,Cache References,Cache Misses,Temperature,Memory,Perf,System AC Energy" > "./benchmarks/$OUTPUT_FILE"
 
 programs_dacapo=("avrora" "batik" "biojava" "eclipse" "fop" "graphchi" "h2" "jme" "jython" "kafka" "luindex" "lusearch" "pmd" "spring" "sunflow" "tomcat" "tradebeans" "tradesoap" "xalan" "zxing")
 
